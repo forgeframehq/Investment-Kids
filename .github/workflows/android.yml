@@ -1,0 +1,57 @@
+# Builds an installable Android APK on GitHub's servers, so no computer is needed.
+# The newest APK is attached to the "Little Bulls (latest build)" release, and to the finished run's "Artifacts".
+name: Android APK
+
+# It does NOT run on every push. To ask for a new APK, change the number in .github/apk-build and push,
+# or use "Run workflow" on the Actions tab.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/apk-build']
+
+permissions:
+  contents: write  # lets the job attach the APK to a release
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+    env:
+      # The server the app is built to use. Set the repository variable LITTLE_BULLS_SERVER_URL to point a
+      # build at a different one.
+      EXPO_PUBLIC_SERVER_URL: ${{ vars.LITTLE_BULLS_SERVER_URL || 'https://little-bulls.forgeframehq.workers.dev' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      # Generates the native android/ project from app.json.
+      - run: npx expo prebuild --platform android --no-install
+      # The generated project signs release builds with its bundled debug key. That is fine for
+      # installing on your own phone; use Expo's build service (eas.json) for a Play Store release.
+      - run: ./gradlew assembleRelease --no-daemon
+        working-directory: app/android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LittleBulls-apk
+          path: app/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+      # A release gives a plain download link that works from a phone browser.
+      - name: Attach the APK to the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/LittleBulls.apk"
+          gh release view latest >/dev/null 2>&1 || gh release create latest --target "$GITHUB_SHA" --title "Little Bulls (latest build)" --notes "The most recent Little Bulls build for Android. Download LittleBulls.apk and open it on your phone."
+          gh release upload latest "$RUNNER_TEMP/LittleBulls.apk" --clobber
